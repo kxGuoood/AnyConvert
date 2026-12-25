@@ -9,8 +9,11 @@ Windows C++/Qt demo for importing an HC binary file and identifying the HC Messa
 - Display scan progress while the file is being scanned.
 - Recognize the eight HC Message IDs listed in the supplied protocol workbook.
 - Count complete frames and report recognized but incomplete trailing candidates.
+- Convert checked, CRC-valid frames for `HCRAWGNSSPVATB`, `HCINSPVATB`, `HCRAWODOB`, `HCRAWIMUB`, `HCRAWIMUVB`, and `HCINSPVATZCB` to NovAtel-style ASCII lines in a sibling `.asc` file, replacing the input extension (for example, `test.xxx` becomes `test.asc`). CRC-invalid frames are skipped and counted; checked IDs without an implemented converter produce a warning.
+- Use each protocol's ASCII tag (binary suffix `B` changed to ASCII suffix `A`), print the message ID as four hexadecimal digits without `0x`, and print the calculated CRC32 as eight uppercase hexadecimal digits after `*`.
+- Write fields in protocol order with field-specific decimal precision. `HCINSPVATZCB` `Reserved[16]` is emitted as one `0`; other UChar arrays are emitted as individual unsigned decimal byte values.
 
-Frame scanning uses the `AA CC 48 43` sync word and the 22-byte HC header. Message Length and Message ID are decoded as little-endian values. The documented message length excludes the header and the four-byte CRC32 field. CRC values are not verified in this UI demo.
+Frame scanning uses the `AA CC 48 43` sync word and the 22-byte HC header. Message Length and Message ID are decoded as little-endian values. The documented message length excludes the header and the four-byte CRC32 field. `HCINSPVATZCB` CRC32 uses the supplied reflected `0xEDB88320` algorithm with an initial value of zero, over the frame excluding its trailing CRC field.
 
 ## Build on Windows
 

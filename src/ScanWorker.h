@@ -2,6 +2,7 @@
 
 #include "HcFrameScanner.h"
 
+#include <QSet>
 #include <QThread>
 
 #include <atomic>
@@ -11,7 +12,10 @@ class ScanWorker final : public QThread
     Q_OBJECT
 
 public:
-    explicit ScanWorker(QString filePath, QObject* parent = nullptr);
+    explicit ScanWorker(QString filePath,
+                        bool convert,
+                        QSet<quint16> selectedIds = {},
+                        QObject* parent = nullptr);
     void cancel();
 
 signals:
@@ -24,5 +28,7 @@ protected:
 
 private:
     QString m_filePath;
+    bool m_convert = false;
+    QSet<quint16> m_selectedIds;
     std::atomic_bool m_cancelled{false};
 };

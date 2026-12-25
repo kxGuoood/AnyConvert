@@ -4,6 +4,7 @@
 
 #include <QMainWindow>
 #include <QLineEdit>
+#include <QSet>
 
 class QCloseEvent;
 class QDragEnterEvent;
@@ -44,14 +45,19 @@ private:
     void browseForFile();
     void importFile(const QString& path);
     void scanSelectedFile();
+    void startConversion();
     void showResults(const hc::ScanResult& result);
+    void showConversionResults(const hc::ScanResult& result);
     void setBusy(bool busy);
 
     FileDropLineEdit* m_filePath = nullptr;
     QPushButton* m_browseButton = nullptr;
+    QPushButton* m_convertButton = nullptr;
     QProgressBar* m_progressBar = nullptr;
     QLabel* m_statusLabel = nullptr;
     QLabel* m_fileInfoLabel = nullptr;
     QTableWidget* m_resultsTable = nullptr;
     ScanWorker* m_worker = nullptr;
+    bool m_hasScanResult = false;
+    bool m_conversionRunning = false;
 };

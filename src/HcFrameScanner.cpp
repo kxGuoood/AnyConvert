@@ -72,7 +72,8 @@ QString protocolName(quint16 messageId)
 ScanResult scan(QIODevice& source,
                 qint64 totalBytes,
                 const std::atomic_bool& cancelled,
-                const ProgressCallback& progress)
+                const ProgressCallback& progress,
+                const FrameCallback& frameCallback)
 {
     if (!source.isOpen() || !source.isReadable()) {
         throw std::runtime_error("Input device is not open for reading.");
@@ -83,7 +84,7 @@ ScanResult scan(QIODevice& source,
     buffer.reserve(static_cast<int>(ChunkSize) + 65561);
     qint64 bytesRead = 0;
 
-    const auto consumeBuffer = [&result, &buffer, &cancelled](bool atEnd) {
+    const auto consumeBuffer = [&result, &buffer, &cancelled, &frameCallback](bool atEnd) {
         while (!cancelled.load()) {
             const int syncPosition = buffer.indexOf(syncWord());
             if (syncPosition < 0) {
@@ -127,6 +128,15 @@ ScanResult scan(QIODevice& source,
 
             ++result.detectedIds[messageId];
             ++result.completeFrames;
+            if (frameCallback) {
+                const FrameDisposition disposition =
+                    frameCallback(messageId, buffer.left(static_cast<int>(frameSize)));
+                if (disposition == FrameDisposition::Converted) {
+                    ++result.convertedFrames;
+                } else if (disposition == FrameDisposition::ChecksumMismatch) {
+                    ++result.checksumFailures;
+                }
+            }
             buffer.remove(0, static_cast<int>(frameSize));
         }
     };

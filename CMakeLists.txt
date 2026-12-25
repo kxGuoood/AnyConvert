@@ -16,6 +16,8 @@ qt_add_executable(AnyConvert WIN32
     src/ScanWorker.h
     src/HcFrameScanner.cpp
     src/HcFrameScanner.h
+    src/HcProtocolParseAsc.cpp
+    src/HcProtocolParseAsc.h
 )
 
 target_link_libraries(AnyConvert PRIVATE Qt6::Widgets)
@@ -28,6 +30,8 @@ if(BUILD_TESTING)
         tests/ScannerTests.cpp
         src/HcFrameScanner.cpp
         src/HcFrameScanner.h
+        src/HcProtocolParseAsc.cpp
+        src/HcProtocolParseAsc.h
     )
     target_include_directories(scanner_tests PRIVATE src)
     target_link_libraries(scanner_tests PRIVATE Qt6::Core)

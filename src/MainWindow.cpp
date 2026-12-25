@@ -1,8 +1,10 @@
 #include "MainWindow.h"
 
+#include "HcProtocolParseAsc.h"
 #include "ScanWorker.h"
 
 #include <QCloseEvent>
+#include <QCheckBox>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileDialog>
@@ -13,6 +15,7 @@
 #include <QMessageBox>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSet>
 #include <QTimer>
 #include <QTableWidget>
 #include <QTableWidgetItem>
@@ -142,14 +145,26 @@ MainWindow::MainWindow(QWidget* parent)
 
     auto* resultsTitle = new QLabel(QStringLiteral("识别到的 HC Message ID"), central);
     resultsTitle->setObjectName(QStringLiteral("sectionTitle"));
-    root->addWidget(resultsTitle);
+    auto* resultsHeader = new QHBoxLayout();
+    resultsHeader->addWidget(resultsTitle);
+    resultsHeader->addStretch();
+    m_convertButton = new QPushButton(QStringLiteral("开始转换"), central);
+    m_convertButton->setObjectName(QStringLiteral("primaryButton"));
+    m_convertButton->setEnabled(false);
+    resultsHeader->addWidget(m_convertButton);
+    root->addLayout(resultsHeader);
 
-    m_resultsTable = new QTableWidget(0, 3, central);
+    m_resultsTable = new QTableWidget(0, 4, central);
     m_resultsTable->setHorizontalHeaderLabels(
-        {QStringLiteral("Message ID"), QStringLiteral("协议名称"), QStringLiteral("报文数量")});
-    m_resultsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    m_resultsTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    m_resultsTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+        {QStringLiteral("转换"), QStringLiteral("Message ID"),
+         QStringLiteral("协议名称"), QStringLiteral("报文数量")});
+    m_resultsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Fixed);
+    m_resultsTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
+    m_resultsTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    m_resultsTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Fixed);
+    m_resultsTable->setColumnWidth(0, 84);
+    m_resultsTable->setColumnWidth(1, 190);
+    m_resultsTable->setColumnWidth(3, 180);
     m_resultsTable->verticalHeader()->setVisible(false);
     m_resultsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_resultsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -159,7 +174,7 @@ MainWindow::MainWindow(QWidget* parent)
     root->addWidget(m_resultsTable, 1);
 
     auto* footer = new QLabel(
-        QStringLiteral("HC Header：22 字节  ·  小端序  ·  支持 8 种消息 ID  ·  CRC32 暂未校验"),
+        QStringLiteral("HC Header：22 字节  ·  小端序  ·  识别 8 种消息 ID  ·  支持 6 种 ASC 转换及 CRC32 校验"),
         central);
     footer->setObjectName(QStringLiteral("footer"));
     root->addWidget(footer);
@@ -175,6 +190,8 @@ MainWindow::MainWindow(QWidget* parent)
         "QLineEdit { background: #ffffff; border: 1px solid #cbd4df; border-radius: 6px; padding: 10px; color: #253142; }"
         "QLineEdit:focus { border: 1px solid #25a98f; }"
         "QPushButton { border: 0; border-radius: 6px; padding: 10px 18px; font-weight: 600; }"
+        "QPushButton#primaryButton { background: #25a98f; color: #ffffff; }"
+        "QPushButton#primaryButton:hover { background: #218f7b; }"
         "QPushButton#secondaryButton { background: #e8edf2; color: #344256; }"
         "QPushButton#secondaryButton:hover { background: #dce4eb; }"
         "QPushButton:disabled { background: #edf0f3; color: #9aa4b1; }"
@@ -185,6 +202,7 @@ MainWindow::MainWindow(QWidget* parent)
     ));
 
     connect(m_browseButton, &QPushButton::clicked, this, &MainWindow::browseForFile);
+    connect(m_convertButton, &QPushButton::clicked, this, &MainWindow::startConversion);
     connect(m_filePath, &FileDropLineEdit::fileDropped, this, [this](const QString& path) {
         importFile(path);
     });
@@ -250,11 +268,13 @@ void MainWindow::scanSelectedFile()
     }
 
     m_resultsTable->setRowCount(0);
+    m_hasScanResult = false;
     m_progressBar->setValue(0);
     m_statusLabel->setText(QStringLiteral("正在读取并识别文件…"));
     setBusy(true);
 
-    m_worker = new ScanWorker(path, this);
+    m_conversionRunning = false;
+    m_worker = new ScanWorker(path, false, {}, this);
     connect(m_worker, &ScanWorker::progressUpdated, this,
             [this](qint64 bytesRead, qint64 totalBytes) {
                 const int percent = totalBytes > 0
@@ -266,7 +286,13 @@ void MainWindow::scanSelectedFile()
                     QStringLiteral("%1 / %2")
                         .arg(formatSize(bytesRead), formatSize(totalBytes)));
             });
-    connect(m_worker, &ScanWorker::scanCompleted, this, &MainWindow::showResults);
+    connect(m_worker, &ScanWorker::scanCompleted, this, [this](const hc::ScanResult& result) {
+        if (m_conversionRunning) {
+            showConversionResults(result);
+        } else {
+            showResults(result);
+        }
+    });
     connect(m_worker, &ScanWorker::scanFailed, this, [this](const QString& message) {
         m_statusLabel->setText(QStringLiteral("导入失败"));
         QMessageBox::critical(this, QStringLiteral("文件读取失败"), message);
@@ -277,19 +303,112 @@ void MainWindow::scanSelectedFile()
     m_worker->start();
 }
 
+void MainWindow::startConversion()
+{
+    QSet<quint16> selectedIds;
+    QStringList unsupportedNames;
+    for (int row = 0; row < m_resultsTable->rowCount(); ++row) {
+        const QWidget* checkCell = m_resultsTable->cellWidget(row, 0);
+        const QCheckBox* checkBox = checkCell ? checkCell->findChild<QCheckBox*>() : nullptr;
+        if (!checkBox || !checkBox->isChecked()) {
+            continue;
+        }
+
+        bool ok = false;
+        const quint16 messageId = m_resultsTable->item(row, 1)->text()
+                                      .mid(2)
+                                      .toUShort(&ok, 16);
+        if (!ok) {
+            continue;
+        }
+
+        selectedIds.insert(messageId);
+        if (!hc::supportsAsciiConversion(messageId)) {
+            unsupportedNames.append(m_resultsTable->item(row, 2)->text());
+        }
+    }
+
+    if (selectedIds.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("尚未选择协议"),
+                                 QStringLiteral("请先勾选要转换的协议 ID。"));
+        return;
+    }
+
+    if (!unsupportedNames.isEmpty()) {
+        QMessageBox::warning(
+            this,
+            QStringLiteral("部分协议暂不支持"),
+            QStringLiteral("以下协议目前尚无 ASC 转换格式，将被跳过：%1")
+                .arg(unsupportedNames.join(QStringLiteral("、"))));
+    }
+
+    bool hasSupportedSelection = false;
+    for (quint16 messageId : selectedIds) {
+        hasSupportedSelection = hasSupportedSelection || hc::supportsAsciiConversion(messageId);
+    }
+    if (!hasSupportedSelection) {
+        m_statusLabel->setText(QStringLiteral("所选协议暂未支持转换；未生成输出文件"));
+        return;
+    }
+
+    if (m_worker) {
+        m_worker->wait();
+        delete m_worker;
+    }
+
+    m_progressBar->setValue(0);
+    m_statusLabel->setText(QStringLiteral("正在转换所选协议…"));
+    m_conversionRunning = true;
+    setBusy(true);
+
+    m_worker = new ScanWorker(m_filePath->text().trimmed(), true, selectedIds, this);
+    connect(m_worker, &ScanWorker::progressUpdated, this,
+            [this](qint64 bytesRead, qint64 totalBytes) {
+                const int percent = totalBytes > 0
+                                        ? static_cast<int>(std::min<qint64>(
+                                              100, bytesRead * 100 / totalBytes))
+                                        : 100;
+                m_progressBar->setValue(percent);
+                m_statusLabel->setText(
+                    QStringLiteral("转换中 · %1 / %2")
+                        .arg(formatSize(bytesRead), formatSize(totalBytes)));
+            });
+    connect(m_worker, &ScanWorker::scanCompleted, this, [this](const hc::ScanResult& result) {
+        showConversionResults(result);
+    });
+    connect(m_worker, &ScanWorker::scanFailed, this, [this](const QString& message) {
+        m_statusLabel->setText(QStringLiteral("转换失败"));
+        QMessageBox::critical(this, QStringLiteral("转换失败"), message);
+    });
+    connect(m_worker, &QThread::finished, this, [this]() {
+        setBusy(false);
+    });
+    m_worker->start();
+}
+
 void MainWindow::showResults(const hc::ScanResult& result)
 {
-    m_resultsTable->setRowCount(result.detectedIds.size());
+    m_resultsTable->setRowCount(0);
+    m_hasScanResult = !result.cancelled;
     int row = 0;
     for (auto it = result.detectedIds.cbegin(); it != result.detectedIds.cend(); ++it, ++row) {
+        m_resultsTable->insertRow(row);
+        auto* checkCell = new QWidget(m_resultsTable);
+        auto* checkLayout = new QHBoxLayout(checkCell);
+        checkLayout->setContentsMargins(0, 0, 0, 0);
+        checkLayout->setAlignment(Qt::AlignCenter);
+        checkLayout->addWidget(new QCheckBox(checkCell));
         auto* idItem = new QTableWidgetItem(
             QStringLiteral("0x%1").arg(it.key(), 4, 16, QLatin1Char('0')).toUpper());
         auto* nameItem = new QTableWidgetItem(hc::protocolName(it.key()));
         auto* countItem = new QTableWidgetItem(QString::number(it.value()));
-        countItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        m_resultsTable->setItem(row, 0, idItem);
-        m_resultsTable->setItem(row, 1, nameItem);
-        m_resultsTable->setItem(row, 2, countItem);
+        idItem->setTextAlignment(Qt::AlignCenter);
+        nameItem->setTextAlignment(Qt::AlignCenter);
+        countItem->setTextAlignment(Qt::AlignCenter);
+        m_resultsTable->setCellWidget(row, 0, checkCell);
+        m_resultsTable->setItem(row, 1, idItem);
+        m_resultsTable->setItem(row, 2, nameItem);
+        m_resultsTable->setItem(row, 3, countItem);
     }
 
     if (result.cancelled) {
@@ -301,14 +420,31 @@ void MainWindow::showResults(const hc::ScanResult& result)
     }
 
     m_progressBar->setValue(100);
+    m_statusLabel->setText(QStringLiteral("识别完成 · %1 条完整报文，%2 条残缺候选")
+                                   .arg(result.completeFrames)
+                                   .arg(result.truncatedFrames));
+    m_convertButton->setEnabled(m_hasScanResult);
+}
+
+void MainWindow::showConversionResults(const hc::ScanResult& result)
+{
+    if (result.cancelled) {
+        m_statusLabel->setText(QStringLiteral("转换已取消"));
+        return;
+    }
+
+    m_progressBar->setValue(100);
     m_statusLabel->setText(
-        QStringLiteral("完成 · %1 条长度完整报文，%2 条残缺候选")
-            .arg(result.completeFrames)
-            .arg(result.truncatedFrames));
+        QStringLiteral("完成 · 转换 %1 条，CRC 失败 %2 条，残缺候选 %3 条 · %4")
+                .arg(result.convertedFrames)
+                .arg(result.checksumFailures)
+                .arg(result.truncatedFrames)
+                .arg(result.outputPath));
 }
 
 void MainWindow::setBusy(bool busy)
 {
     m_filePath->setEnabled(!busy);
     m_browseButton->setEnabled(!busy);
+    m_convertButton->setEnabled(!busy && m_hasScanResult);
 }
